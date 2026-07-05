@@ -6,6 +6,8 @@ rule all:
     input:
         f"{RESULTS}/absence_presence.tsv",
         f"{RESULTS}/hits.tsv",
+        f"{RESULTS}/islands.tsv",
+        f"{RESULTS}/summary.tsv",
         # Browser visualizer files
         f"{RESULTS}/browser_files/iscan.db",
         f"{RESULTS}/browser_files/metadata.db",
@@ -37,6 +39,28 @@ rule get_neighbors:
     shell:
         """
 workflow/scripts/neighbors.R {threads} {params} {input} >| {output}
+"""
+
+
+rule cluster_islands:
+    input:
+        neighbors=rules.get_neighbors.output.neighbors,
+        metadata=rules.get_metadata.output.metadata,
+        hmmer=rules.hmmer.output.hmmer,
+    output:
+        islands=f"{RESULTS}/islands.tsv",
+        summary=f"{RESULTS}/summary.tsv",
+    params:
+        max_dist=12000,
+    shell:
+        r"""
+python workflow/scripts/islands.py \
+  --input {input.neighbors} \
+  --metadata {input.metadata} \
+  --hmmer {input.hmmer} \
+  --output-islands {output.islands} \
+  --output-summary {output.summary} \
+  --max-dist {params.max_dist}
 """
 
 
@@ -126,7 +150,7 @@ rule interproscan:
         pieces=f"{RESULTS}/.pieces_iscan",
         in_dir=f"{rules.split_faa.params.pieces}",
         # Change this line to assume it's in the PATH
-        interproscan_cmd="interproscan.sh", 
+        interproscan_cmd="interproscan-5.76-107.0/interproscan.sh", 
     threads: workflow.cores
     cache: True
     shell:
@@ -152,6 +176,7 @@ rule interproscan:
                 --tempdir {params.tmp} \\
                 --goterms \\
                 --enable-tsv-residue-annot \\
+                -appl Pfam \\
                 -dp \\
                 -d {params.pieces} \\
                 -f TSV || {{ echo "CRITICAL: InterProScan failed for $faa"; exit 1; }}

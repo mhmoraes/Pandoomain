@@ -32,3 +32,5 @@ dependencies:
   - imagemagick
   # Development
   - ipython
+  - pandas
+

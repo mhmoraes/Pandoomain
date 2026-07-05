@@ -21,9 +21,8 @@ assert (
 ), f"Use pyhmmer version: {DEPENDENCY_HELL}, newer versions break pandoomain."
 
 
-QUERIES_DIR = Path(sys.argv[1])
-GENOMES_FILE = sys.argv[2]
-OUT_FILE = Path(sys.argv[3])
+# Command line arguments are parsed inside the __main__ block at the bottom.
+
 
 GENOME_REGEX = re.compile(r"(GC[FA]_\d+\.\d)\.faa$")
 FIELDS = (
@@ -36,6 +35,7 @@ FIELDS = (
     "end",
     "pid_txt",
     "query_txt",
+    "coverage",
 )
 Results = namedtuple("Results", FIELDS)
 
@@ -52,7 +52,8 @@ class HMMFiles(Iterable[HMM]):
 
 def get_hmms(queries_path):
     queries_path = Path(queries_path)
-    hmms_files = HMMFiles(*queries_path.iterdir())
+    hmm_files = [f for f in queries_path.iterdir() if f.is_file() and f.suffix == ".hmm"]
+    hmms_files = HMMFiles(*hmm_files)
     return hmms_files
 
 
@@ -67,6 +68,10 @@ def parse_genome(genome_path):
 
 
 def parse_hit(hit, genome_id):
+    # Calculate HMM profile alignment coverage
+    align = hit.best_domain.alignment
+    cov_val = (align.hmm_to - align.hmm_from + 1) / align.hmm_length
+    coverage_pct = f"{round(cov_val * 100, 1)}%"
 
     out = [genome_id] + [
         (pid := hit.name.decode("utf-8")),
@@ -77,6 +82,7 @@ def parse_hit(hit, genome_id):
         (end := hit.best_domain.env_to),
         (pid_txt := hit.description.decode("utf-8")),
         (query_txt := hit.hits.query_name.decode("utf-8")),
+        (coverage := coverage_pct),
     ]
 
     out = [str(i) for i in out]
@@ -84,7 +90,7 @@ def parse_hit(hit, genome_id):
     return Results(*out)
 
 
-def run_genome(genome_path, hmms_files):
+def run_genome(genome_path, hmms_files, min_cov=0.0):
     genome_id = parse_genome(genome_path)
 
     with SequenceFile(genome_path, digital=True) as genome_file:
@@ -95,8 +101,13 @@ def run_genome(genome_path, hmms_files):
     for top_hits in results:
         for hit in top_hits:
             if hit.included:
-                parsed = parse_hit(hit, genome_id)
-                hittup.append(parsed)
+                # Calculate coverage fraction on the query HMM profile
+                align = hit.best_domain.alignment
+                coverage = (align.hmm_to - align.hmm_from + 1) / align.hmm_length
+                
+                if coverage >= min_cov:
+                    parsed = parse_hit(hit, genome_id)
+                    hittup.append(parsed)
 
     out = {}
     out[genome_id] = hittup
@@ -105,11 +116,20 @@ def run_genome(genome_path, hmms_files):
 
 
 if __name__ == "__main__":
+    import argparse
 
-    genomes_paths = pd.read_table(GENOMES_FILE).faa_path
+    parser = argparse.ArgumentParser(description="Run HMMER searches against genome proteomes.")
+    parser.add_argument("queries_dir", type=Path, help="Path to HMM queries directory")
+    parser.add_argument("genomes_file", help="Path to genomes TSV metadata file")
+    parser.add_argument("out_file", type=Path, help="Path to output search results TSV")
+    parser.add_argument("--min-cov", type=float, default=0.0, help="Minimum query HMM coverage (0.0 to 1.0)")
+    
+    args = parser.parse_args()
 
-    hmms_files = get_hmms(QUERIES_DIR)
-    worker = partial(run_genome, hmms_files=hmms_files)
+    genomes_paths = pd.read_table(args.genomes_file).faa_path
+
+    hmms_files = get_hmms(args.queries_dir)
+    worker = partial(run_genome, hmms_files=hmms_files, min_cov=args.min_cov)
 
     with Pool() as pool:
         results = pool.imap_unordered(worker, genomes_paths)
@@ -120,7 +140,7 @@ if __name__ == "__main__":
     for result in results:
         merged |= result
 
-    with open(OUT_FILE, "w") as tsv:
+    with open(args.out_file, "w") as tsv:
         w = lambda itsv: "\t".join(itsv) + "\n"
 
         tsv.write(w(FIELDS))
